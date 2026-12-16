@@ -1,0 +1,75 @@
+
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AutomaticMeter</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <header>
+        <h1>AutomaticMeter</h1>
+        <p>Система автоматичного обліку показників лічильника</p>
+    </header>
+
+    <main>
+        <section class="card">
+            <h2>Додати показник</h2>
+
+            <form id="readingForm">
+                <label for="meterValue">Поточний показник:</label>
+                <input
+                    type="number"
+                    id="meterValue"
+                    step="0.01"
+                    min="0"
+                    required
+                    placeholder="Наприклад, 1450"
+                >
+
+                <button type="submit">Зберегти показник</button>
+            </form>
+
+            <p id="message"></p>
+        </section>
+
+        <section class="card">
+            <h2>Статистика споживання</h2>
+
+            <div class="stats">
+                <div>
+                    <p>Попередній показник</p>
+                    <h3 id="previous">—</h3>
+                </div>
+
+                <div>
+                    <p>Поточний показник</p>
+                    <h3 id="current">—</h3>
+                </div>
+
+                <div>
+                    <p>Споживання</p>
+                    <h3 id="consumption">—</h3>
+                </div>
+
+                <div>
+                    <p>Вартість</p>
+                    <h3 id="cost">—</h3>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>Історія показників</h2>
+            <button type="button" onclick="loadReadings()">
+                Оновити історію
+            </button>
+            <div id="history"></div>
+        </section>
+    </main>
+
+    <script src="script.js"></script>
+</body>
+</html>
