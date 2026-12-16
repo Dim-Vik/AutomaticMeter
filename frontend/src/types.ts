@@ -43,3 +43,14 @@ export interface Summary {
   cost: number | null;
   message?: string | null;
 }
+
+export interface SimulatorState {
+  meter_id: number;
+  enabled: boolean;
+  speed: number;
+  appliances: Record<string, number>;
+  total_watts: number;
+  totals: Record<string, number>;
+  last_tick: string;
+  source: 'simulation';
+}

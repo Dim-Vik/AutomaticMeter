@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -9,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
-app = FastAPI(title="AutomaticMeter API", version="0.2.0")
+app = FastAPI(title="AutomaticMeter API", version="0.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -89,6 +90,18 @@ def create_database():
         if "tariff_code" not in reading_columns:
             connection.execute("ALTER TABLE readings ADD COLUMN tariff_code TEXT NOT NULL DEFAULT 'T1'")
 
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS simulator_state (
+                meter_id INTEGER PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                speed REAL NOT NULL DEFAULT 60,
+                last_tick TEXT,
+                appliance_watts TEXT NOT NULL DEFAULT '{}',
+                totals TEXT NOT NULL DEFAULT '{}',
+                FOREIGN KEY(meter_id) REFERENCES meters(id) ON DELETE CASCADE
+            )
+        """)
+
         meter = connection.execute("SELECT id FROM meters WHERE id = 1").fetchone()
         if meter is None:
             connection.execute(
@@ -100,6 +113,10 @@ def create_database():
             connection.execute(
                 "INSERT INTO tariffs (meter_id, code, name, rate, sort_order) VALUES (1, 'T1', 'Загальний тариф', 4.32, 0)"
             )
+        connection.execute(
+            "INSERT OR IGNORE INTO simulator_state (meter_id, enabled, speed, appliance_watts, totals) VALUES (1, 0, 60, ?, '{}')",
+            (json.dumps({"Освітлення": 120, "Холодильник": 150, "Телевізор": 100, "Електрочайник": 0}),),
+        )
 
 
 create_database()
@@ -155,6 +172,18 @@ class MeterCreate(BaseModel):
     tariffs: list[TariffInput] = Field(min_length=1, max_length=8)
 
 
+class SimulatorConfig(BaseModel):
+    speed: float = Field(default=60, ge=1, le=3600)
+    appliances: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("appliances")
+    @classmethod
+    def validate_appliances(cls, value: dict[str, float]) -> dict[str, float]:
+        if len(value) > 12 or any(not name.strip() or watts < 0 or watts > 10000 for name, watts in value.items()):
+            raise ValueError("Перевірте прилади та їхню потужність (0–10000 Вт)")
+        return value
+
+
 def validate_tariff_count(mode: str, tariffs: list[TariffInput]):
     codes = [item.code for item in tariffs]
     if len(codes) != len(set(codes)):
@@ -186,7 +215,7 @@ def meter_dict(connection, meter_id: int):
 
 @app.get("/")
 def home():
-    return {"message": "AutomaticMeter server is running", "status": "online", "version": "0.2.0"}
+    return {"message": "AutomaticMeter server is running", "status": "online", "version": "0.3.0"}
 
 
 @app.get("/api/meters")
@@ -281,6 +310,141 @@ def latest_reading(meter_id: int = 1, tariff_code: str | None = None):
         if row is None:
             raise HTTPException(404, "Показників ще немає")
         return dict(row)
+
+
+def active_tariff(connection, meter_id: int, now: datetime):
+    tariffs = connection.execute(
+        "SELECT code, time_from, time_to FROM tariffs WHERE meter_id = ? ORDER BY sort_order, id", (meter_id,)
+    ).fetchall()
+    if len(tariffs) <= 1:
+        return tariffs[0]["code"] if tariffs else "T1"
+    current = now.strftime("%H:%M")
+    for tariff in tariffs:
+        start, end = tariff["time_from"], tariff["time_to"]
+        if not start or not end:
+            continue
+        if start <= end and start <= current < end:
+            return tariff["code"]
+        if start > end and (current >= start or current < end):
+            return tariff["code"]
+    return tariffs[0]["code"]
+
+
+def simulator_snapshot(connection, meter_id: int, advance: bool = True):
+    meter = connection.execute("SELECT unit FROM meters WHERE id = ?", (meter_id,)).fetchone()
+    if meter is None:
+        raise HTTPException(404, "Лічильник не знайдено")
+    state = connection.execute("SELECT * FROM simulator_state WHERE meter_id = ?", (meter_id,)).fetchone()
+    if state is None:
+        connection.execute(
+            "INSERT INTO simulator_state (meter_id, enabled, speed, appliance_watts, totals) VALUES (?, 0, 60, '{}', '{}')", (meter_id,)
+        )
+        state = connection.execute("SELECT * FROM simulator_state WHERE meter_id = ?", (meter_id,)).fetchone()
+    appliances = json.loads(state["appliance_watts"] or "{}")
+    totals = json.loads(state["totals"] or "{}")
+    now = datetime.now()
+    last_tick = datetime.fromisoformat(state["last_tick"]) if state["last_tick"] else now
+    if not totals:
+        tariff_rows = connection.execute("SELECT code FROM tariffs WHERE meter_id = ?", (meter_id,)).fetchall()
+        for tariff in tariff_rows:
+            row = connection.execute(
+                "SELECT value FROM readings WHERE meter_id = ? AND tariff_code = ? ORDER BY id DESC LIMIT 1",
+                (meter_id, tariff["code"]),
+            ).fetchone()
+            totals[tariff["code"]] = float(row["value"]) if row else 0.0
+    elapsed = max(0.0, min((now - last_tick).total_seconds(), 86400.0))
+    watts = sum(float(value) for value in appliances.values())
+    if advance and state["enabled"] and elapsed > 0 and watts > 0:
+        energy = watts * elapsed * float(state["speed"]) / 3600000
+        code = active_tariff(connection, meter_id, now)
+        totals[code] = round(float(totals.get(code, 0.0)) + energy, 6)
+        # Записуємо накопичувальний показник; частота запису обмежена зміною хоча б на 0.000001 кВт·год.
+        latest = connection.execute(
+            "SELECT value FROM readings WHERE meter_id = ? AND tariff_code = ? ORDER BY id DESC LIMIT 1", (meter_id, code)
+        ).fetchone()
+        if latest is None or totals[code] - float(latest["value"]) >= 0.000001:
+            connection.execute(
+                "INSERT INTO readings (meter_id, value, unit, source, created_at, tariff_code) VALUES (?, ?, ?, 'simulation', ?, ?)",
+                (meter_id, totals[code], meter["unit"], now.isoformat(), code),
+            )
+    if advance:
+        connection.execute(
+            "UPDATE simulator_state SET last_tick = ?, totals = ? WHERE meter_id = ?",
+            (now.isoformat(), json.dumps(totals), meter_id),
+        )
+    return {
+        "meter_id": meter_id,
+        "enabled": bool(state["enabled"]),
+        "speed": float(state["speed"]),
+        "appliances": appliances,
+        "total_watts": round(watts, 1),
+        "totals": totals,
+        "last_tick": now.isoformat(),
+        "source": "simulation",
+    }
+
+
+@app.get("/api/simulator/{meter_id}")
+def get_simulator(meter_id: int):
+    with db_session() as connection:
+        return simulator_snapshot(connection, meter_id)
+
+
+@app.put("/api/simulator/{meter_id}")
+def configure_simulator(meter_id: int, config: SimulatorConfig):
+    with db_session() as connection:
+        current = simulator_snapshot(connection, meter_id)
+        connection.execute(
+            "UPDATE simulator_state SET speed = ?, appliance_watts = ?, last_tick = ? WHERE meter_id = ?",
+            (config.speed, json.dumps(config.appliances), datetime.now().isoformat(), meter_id),
+        )
+        return simulator_snapshot(connection, meter_id, advance=False)
+
+
+@app.post("/api/simulator/{meter_id}/start")
+def start_simulator(meter_id: int):
+    with db_session() as connection:
+        simulator_snapshot(connection, meter_id, advance=False)
+        connection.execute(
+            "UPDATE simulator_state SET enabled = 1, last_tick = ? WHERE meter_id = ?", (datetime.now().isoformat(), meter_id)
+        )
+        return simulator_snapshot(connection, meter_id, advance=False)
+
+
+@app.post("/api/simulator/{meter_id}/stop")
+def stop_simulator(meter_id: int):
+    with db_session() as connection:
+        snapshot = simulator_snapshot(connection, meter_id)
+        connection.execute("UPDATE simulator_state SET enabled = 0 WHERE meter_id = ?", (meter_id,))
+        snapshot["enabled"] = False
+        return snapshot
+
+
+@app.post("/api/simulator/{meter_id}/reset")
+def reset_simulator(meter_id: int):
+    with db_session() as connection:
+        meter = connection.execute("SELECT unit FROM meters WHERE id = ?", (meter_id,)).fetchone()
+        if meter is None:
+            raise HTTPException(404, "Лічильник не знайдено")
+        state = connection.execute("SELECT * FROM simulator_state WHERE meter_id = ?", (meter_id,)).fetchone()
+        if state is None:
+            simulator_snapshot(connection, meter_id, advance=False)
+        # Видаляємо лише симульовані записи, не чіпаючи тестові або майбутні реальні показники.
+        connection.execute("DELETE FROM readings WHERE meter_id = ? AND source = 'simulation'", (meter_id,))
+        tariffs = connection.execute("SELECT code FROM tariffs WHERE meter_id = ?", (meter_id,)).fetchall()
+        totals = {}
+        for tariff in tariffs:
+            row = connection.execute(
+                "SELECT value FROM readings WHERE meter_id = ? AND tariff_code = ? ORDER BY id DESC LIMIT 1",
+                (meter_id, tariff["code"]),
+            ).fetchone()
+            totals[tariff["code"]] = float(row["value"]) if row else 0.0
+        now = datetime.now().isoformat()
+        connection.execute(
+            "UPDATE simulator_state SET enabled = 0, totals = ?, last_tick = ? WHERE meter_id = ?",
+            (json.dumps(totals), now, meter_id),
+        )
+        return simulator_snapshot(connection, meter_id, advance=False)
 
 
 @app.get("/api/summary")

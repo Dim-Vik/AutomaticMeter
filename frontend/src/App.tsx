@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
-import type { Meter, Reading, Summary, Tariff, TariffMode } from './types';
+import type { Meter, Reading, Summary, SimulatorState, Tariff, TariffMode } from './types';
 
-type Tab = 'home' | 'readings' | 'reminders' | 'settings' | 'services';
+type Tab = 'home' | 'readings' | 'simulator' | 'reminders' | 'settings' | 'services';
 type Theme = 'light' | 'dark';
 type TariffDraft = Pick<Tariff, 'code' | 'name' | 'rate' | 'time_from' | 'time_to'>;
 
@@ -33,6 +33,10 @@ function App() {
   const [meter, setMeter] = useState<Meter | null>(null);
   const [readings, setReadings] = useState<Reading[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [simulator, setSimulator] = useState<SimulatorState | null>(null);
+  const [simSpeed, setSimSpeed] = useState(60);
+  const [simAppliances, setSimAppliances] = useState<Record<string, number>>({ 'Освітлення': 120, 'Холодильник': 150, 'Телевізор': 100, 'Електрочайник': 0 });
+  const [simBusy, setSimBusy] = useState(false);
   const [serverOnline, setServerOnline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [savingTariffs, setSavingTariffs] = useState(false);
@@ -50,9 +54,12 @@ function App() {
       setMeters(meterList);
       setMeter((previous) => previous && selectedMeter && JSON.stringify(previous) === JSON.stringify(selectedMeter) ? previous : selectedMeter);
       if (selectedMeter) {
-        const [history, stats] = await Promise.all([api.readings(selectedMeter.id), api.summary(selectedMeter.id)]);
+        const [history, stats, sim] = await Promise.all([api.readings(selectedMeter.id), api.summary(selectedMeter.id), api.simulator(selectedMeter.id)]);
         setReadings(history);
         setSummary(stats);
+        setSimulator(sim);
+        setSimSpeed(sim.speed);
+        setSimAppliances(sim.appliances);
       } else {
         setReadings([]);
         setSummary(null);
@@ -69,7 +76,7 @@ function App() {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 30000);
+    const timer = window.setInterval(() => void refresh(), 5000);
     return () => window.clearInterval(timer);
   }, [refresh]);
 
@@ -87,9 +94,9 @@ function App() {
   }, [meter]);
 
   const latest = readings[0];
-  const isTestData = latest ? ['test', 'frontend'].includes(latest.source) : false;
+  const isTestData = latest ? ['test', 'frontend', 'simulation'].includes(latest.source) : false;
   const title = useMemo(() => ({
-    home: 'Ваші лічильники', readings: 'Показники', reminders: 'Нагадування',
+    home: 'Ваші лічильники', readings: 'Показники', simulator: 'Тестування лічильника', reminders: 'Нагадування',
     settings: 'Налаштування', services: 'Послуги',
   }[tab]), [tab]);
 
@@ -126,6 +133,39 @@ function App() {
       setError(err instanceof Error ? err.message : 'Не вдалося зберегти тарифи');
     } finally {
       setSavingTariffs(false);
+    }
+  };
+
+  const runSimulatorAction = async (action: 'start' | 'stop' | 'reset') => {
+    if (!meter) return;
+    setSimBusy(true);
+    setError('');
+    try {
+      const result = action === 'start' ? await api.startSimulator(meter.id)
+        : action === 'stop' ? await api.stopSimulator(meter.id)
+        : await api.resetSimulator(meter.id);
+      setSimulator(result);
+      await refresh();
+      setSuccess(action === 'start' ? 'Симулятор запущено.' : action === 'stop' ? 'Симулятор призупинено.' : 'Історію симуляції очищено. Попередні показники збережено.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не вдалося керувати симулятором');
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
+  const saveSimulatorConfig = async () => {
+    if (!meter) return;
+    setSimBusy(true);
+    try {
+      const result = await api.configureSimulator(meter.id, simSpeed, simAppliances);
+      setSimulator(result);
+      setSuccess('Параметри симуляції збережено.');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не вдалося зберегти параметри');
+    } finally {
+      setSimBusy(false);
     }
   };
 
@@ -168,7 +208,7 @@ function App() {
 
           <section className="connection-card">
             <div className="connection-row"><span className={`status-pill ${serverOnline ? 'status-online' : 'status-offline'}`}><i />{serverOnline ? 'Сервер доступний' : 'Немає зв’язку із сервером'}</span><span className="sync-time">Перевірено: {lastChecked ? dateTime(lastChecked.toISOString()) : '—'}</span></div>
-            <p>{isTestData ? 'Зараз відображаються тестові записи. ESP32 ще не підключено.' : latest ? `Джерело останнього запису: ${latest.source}` : 'Після підключення лічильника тут з’являться автоматичні показники.'}</p>
+            <p>{isTestData ? 'Зараз відображаються тестові або симульовані записи. ESP32 ще не підключено.' : latest ? `Джерело останнього запису: ${latest.source}` : 'Після підключення лічильника тут з’являться автоматичні показники.'}</p>
             <button className="text-button" onClick={() => void refresh()}>{loading ? 'Оновлення…' : 'Оновити дані ↻'}</button>
           </section>
           <div className="section-heading"><h2>Споживання за останній інтервал</h2></div>
@@ -220,16 +260,50 @@ function App() {
           </section>
 
           <div className="section-heading"><h2>Історія зчитувань</h2></div>
-          {readings.length ? <div className="history-list">{readings.map((item) => <article className="history-item" key={item.id}><div className="history-icon">⚡</div><div className="history-copy"><strong>{number(item.value)} {item.unit} · {item.tariff_code}</strong><span>{dateTime(item.created_at)}</span></div><span className="source-tag">{item.source === 'esp32' ? 'ESP32' : 'Тест'}</span></article>)}</div> : <div className="empty-state"><div className="empty-symbol">⌁</div><h3>Показників ще немає</h3><p>Коли лічильник буде підключено, автоматичні зчитування з’являться тут.</p></div>}
+          {readings.length ? <div className="history-list">{readings.map((item) => <article className="history-item" key={item.id}><div className="history-icon">⚡</div><div className="history-copy"><strong>{number(item.value)} {item.unit} · {item.tariff_code}</strong><span>{dateTime(item.created_at)}</span></div><span className="source-tag">{item.source === 'esp32' ? 'ESP32' : item.source === 'simulation' ? 'Симуляція' : 'Тест'}</span></article>)}</div> : <div className="empty-state"><div className="empty-symbol">⌁</div><h3>Показників ще немає</h3><p>Коли лічильник буде підключено, автоматичні зчитування з’являться тут.</p></div>}
+        </>}
+
+        {tab === 'simulator' && <>
+          <p className="page-intro">Імітуйте роботу лічильника до підключення ESP32. Споживання розраховується за потужністю приладів і реальною тривалістю роботи з урахуванням прискорення.</p>
+          <section className="reading-highlight">
+            <span>Загальна потужність увімкнених приладів</span>
+            <strong>{number(simulator?.total_watts ?? Object.values(simAppliances).reduce((sum, watts) => sum + watts, 0))} <small>Вт</small></strong>
+            <p>{simulator?.enabled ? 'Симуляція активна — показники автоматично зростають.' : 'Симуляція призупинена.'}</p>
+          </section>
+          <section className="settings-card">
+            <div className="section-heading"><h2>Поточні показники симуляції</h2><span className="source-tag">SIMULATION</span></div>
+            {(meter?.tariffs || []).map((tariff) => <article className="tariff-mini" key={tariff.code}><div><strong>{tariff.name}</strong><span>{tariff.code}</span></div><b>{number(simulator?.totals?.[tariff.code] ?? summary?.tariffs.find((item) => item.code === tariff.code)?.current ?? 0)} <small>{meter?.unit}</small></b></article>)}
+            <p className="field-hint">Ці записи позначаються джерелом simulation і не є даними реального ESP32.</p>
+            <div className="theme-options">
+              <button className="button button-primary" disabled={simBusy || simulator?.enabled} onClick={() => void runSimulatorAction('start')}>▶ Запустити</button>
+              <button className="button button-secondary" disabled={simBusy || !simulator?.enabled} onClick={() => void runSimulatorAction('stop')}>Ⅱ Пауза</button>
+              <button className="button button-secondary" disabled={simBusy} onClick={() => void runSimulatorAction('reset')}>↻ Скинути</button>
+            </div>
+          </section>
+          <section className="settings-card">
+            <h2>Швидкість симуляції</h2>
+            <p className="muted">1× — реальний час; 60× — одна хвилина симуляції за секунду реального часу.</p>
+            <label className="field-label" htmlFor="sim-speed">Прискорення: {simSpeed}×</label>
+            <input id="sim-speed" className="form-control" type="range" min="1" max="600" step="1" value={simSpeed} onChange={(event) => setSimSpeed(Number(event.target.value))} />
+            <div className="section-heading"><h2>Побутові прилади</h2></div>
+            {Object.entries(simAppliances).map(([name, watts]) => <div className="tariff-edit-card" key={name}>
+              <div className="tariff-edit-heading"><strong>{name}</strong><span>{watts > 0 ? 'Увімкнено' : 'Вимкнено'}</span></div>
+              <label className="field-label">Потужність (Вт)</label>
+              <input className="form-control" type="number" min="0" max="10000" step="10" value={watts} onChange={(event) => setSimAppliances((items) => ({ ...items, [name]: Math.max(0, Math.min(10000, Number(event.target.value))) }))} />
+            </div>)}
+            <p className="field-hint">Встановіть 0 Вт, щоб вимкнути прилад. Потужності можна змінювати для демонстрації різних сценаріїв.</p>
+            <button className="button button-primary" disabled={simBusy} onClick={() => void saveSimulatorConfig()}>{simBusy ? 'Збереження…' : 'Зберегти параметри'}</button>
+          </section>
+          <section className="connection-card"><strong>Як працює симуляція</strong><p>Сервер зберігає час останнього оновлення. Після повернення до застосунку він обчислить спожиту енергію за час відсутності. Для двозонного лічильника нове споживання відноситься до тарифу за поточним часом і налаштованими межами зон.</p></section>
         </>}
 
         {tab === 'reminders' && <div className="empty-state"><div className="empty-symbol">♧</div><h2>Нагадування</h2><p>Тут будуть нагадування про передавання показників, оплату рахунків та щомісячні звіти. Налаштуємо їх на наступному етапі.</p></div>}
         {tab === 'services' && <><p className="page-intro">Керуйте комунальними послугами в одному місці.</p><div className="service-detail"><div className="service-icon electricity">⚡</div><div><strong>Електроенергія</strong><p>Показники зберігаються окремо за тарифними зонами. Передавання до оператора та офіційні рахунки ще не інтегровані.</p></div></div><div className="service-detail"><div className="service-icon water">◆</div><div><strong>Вода</strong><p>Можна буде додати однотарифний або багатотарифний лічильник.</p></div></div><div className="service-detail"><div className="service-icon gas">♨</div><div><strong>Газ</strong><p>Можна буде додати однотарифний або багатотарифний лічильник.</p></div></div></>}
-        {tab === 'settings' && <><p className="page-intro">Налаштуйте вигляд застосунку.</p><section className="settings-card"><h2>Тема інтерфейсу</h2><div className="theme-options"><button className={theme === 'light' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('light')}>Світла</button><button className={theme === 'dark' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('dark')}>Темна</button></div><p className="muted">Вибір теми зберігається на цьому пристрої.</p></section><section className="settings-card"><h2>Підключені лічильники</h2>{meters.map((item) => <p className="muted" key={item.id}>{item.name} · {item.tariffs.length} тариф(и) · {item.unit}</p>)}</section><section className="settings-card"><h2>Про AutomaticMeter</h2><p className="muted">Прототип дистанційного моніторингу комунальних лічильників.</p><p className="muted">Версія 0.2.0 · Універсальна тарифна система</p></section></>}
+        {tab === 'settings' && <><p className="page-intro">Налаштуйте вигляд застосунку.</p><section className="settings-card"><h2>Тема інтерфейсу</h2><div className="theme-options"><button className={theme === 'light' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('light')}>Світла</button><button className={theme === 'dark' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('dark')}>Темна</button></div><p className="muted">Вибір теми зберігається на цьому пристрої.</p></section><section className="settings-card"><h2>Підключені лічильники</h2>{meters.map((item) => <p className="muted" key={item.id}>{item.name} · {item.tariffs.length} тариф(и) · {item.unit}</p>)}</section><section className="settings-card"><h2>Про AutomaticMeter</h2><p className="muted">Прототип дистанційного моніторингу комунальних лічильників.</p><p className="muted">Версія 0.3.0 · Симулятор лічильника та універсальна тарифна система</p></section></>}
       </main>
 
       <nav className="bottom-nav" aria-label="Основна навігація">
-        {([['home', '⌂', 'Головна'], ['readings', '▥', 'Показники'], ['reminders', '♧', 'Нагадування'], ['settings', '☷', 'Налаштування'], ['services', '▣', 'Послуги']] as [Tab, string, string][]).map(([id, icon, label]) => <button key={id} className={tab === id ? 'nav-item active' : 'nav-item'} onClick={() => setTab(id)}><span className="nav-icon">{icon}</span><span>{label}</span></button>)}
+        {([['home', '⌂', 'Головна'], ['readings', '▥', 'Показники'], ['simulator', '⚙', 'Тест'], ['reminders', '♧', 'Нагадування'], ['settings', '☷', 'Налаштування'], ['services', '▣', 'Послуги']] as [Tab, string, string][]).map(([id, icon, label]) => <button key={id} className={tab === id ? 'nav-item active' : 'nav-item'} onClick={() => setTab(id)}><span className="nav-icon">{icon}</span><span>{label}</span></button>)}
       </nav>
     </div>
   );
