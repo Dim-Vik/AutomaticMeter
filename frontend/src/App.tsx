@@ -45,6 +45,8 @@ function App() {
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
   const [draftMode, setDraftMode] = useState<TariffMode>('single');
   const [draftTariffs, setDraftTariffs] = useState<TariffDraft[]>(defaultTariffs('single'));
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [navHidden, setNavHidden] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -84,6 +86,22 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('am-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    let previousY = window.scrollY;
+    const handleScroll = () => {
+      const currentY = window.scrollY;
+      if (currentY < 80 || currentY < previousY - 4) setNavHidden(false);
+      else if (currentY > previousY + 4 && currentY > 120) setNavHidden(true);
+      previousY = currentY;
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  useEffect(() => {
+    setNavHidden(false);
+  }, [tab]);
 
   useEffect(() => {
     if (!meter) return;
@@ -259,8 +277,9 @@ function App() {
             <button className="button button-primary" disabled={savingTariffs} onClick={() => void saveTariffs()}>{savingTariffs ? 'Збереження…' : 'Зберегти тарифну конфігурацію'}</button>
           </section>
 
-          <div className="section-heading"><h2>Історія зчитувань</h2></div>
-          {readings.length ? <div className="history-list">{readings.map((item) => <article className="history-item" key={item.id}><div className="history-icon">⚡</div><div className="history-copy"><strong>{number(item.value)} {item.unit} · {item.tariff_code}</strong><span>{dateTime(item.created_at)}</span></div><span className="source-tag">{item.source === 'esp32' ? 'ESP32' : item.source === 'simulation' ? 'Симуляція' : 'Тест'}</span></article>)}</div> : <div className="empty-state"><div className="empty-symbol">⌁</div><h3>Показників ще немає</h3><p>Коли лічильник буде підключено, автоматичні зчитування з’являться тут.</p></div>}
+          <div className="section-heading history-heading"><h2>Історія зчитувань <span className="history-count">{readings.length}</span></h2>{readings.length > 5 && <button className="text-button" onClick={() => setHistoryExpanded((value) => !value)}>{historyExpanded ? 'Згорнути ↑' : 'Показати всі ↓'}</button>}</div>
+          {readings.length ? <div className="history-list">{(historyExpanded ? readings : readings.slice(0, 5)).map((item) => <article className="history-item" key={item.id}><div className="history-icon">⚡</div><div className="history-copy"><strong>{number(item.value)} {item.unit} · {item.tariff_code}</strong><span>{dateTime(item.created_at)}</span></div><span className="source-tag">{item.source === 'esp32' ? 'ESP32' : item.source === 'simulation' ? 'Симуляція' : 'Тест'}</span></article>)}</div> : <div className="empty-state"><div className="empty-symbol">⌁</div><h3>Показників ще немає</h3><p>Коли лічильник буде підключено, автоматичні зчитування з’являться тут.</p></div>}
+          {readings.length > 5 && <p className="field-hint history-hint">{historyExpanded ? `Показано всі ${readings.length} записів.` : `Показано 5 останніх із ${readings.length}.`}</p>}
         </>}
 
         {tab === 'simulator' && <>
@@ -302,7 +321,7 @@ function App() {
         {tab === 'settings' && <><p className="page-intro">Налаштуйте вигляд застосунку.</p><section className="settings-card"><h2>Тема інтерфейсу</h2><div className="theme-options"><button className={theme === 'light' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('light')}>Світла</button><button className={theme === 'dark' ? 'theme-choice selected' : 'theme-choice'} onClick={() => setTheme('dark')}>Темна</button></div><p className="muted">Вибір теми зберігається на цьому пристрої.</p></section><section className="settings-card"><h2>Підключені лічильники</h2>{meters.map((item) => <p className="muted" key={item.id}>{item.name} · {item.tariffs.length} тариф(и) · {item.unit}</p>)}</section><section className="settings-card"><h2>Про AutomaticMeter</h2><p className="muted">Прототип дистанційного моніторингу комунальних лічильників.</p><p className="muted">Версія 0.3.0 · Симулятор лічильника та універсальна тарифна система</p></section></>}
       </main>
 
-      <nav className="bottom-nav" aria-label="Основна навігація">
+      <nav className={`bottom-nav${navHidden ? ' bottom-nav-hidden' : ''}`} aria-label="Основна навігація">
         {([['home', '⌂', 'Головна'], ['readings', '▥', 'Показники'], ['simulator', '⚙', 'Тест'], ['reminders', '♧', 'Нагадування'], ['settings', '☷', 'Налаштування'], ['services', '▣', 'Послуги']] as [Tab, string, string][]).map(([id, icon, label]) => <button key={id} className={tab === id ? 'nav-item active' : 'nav-item'} onClick={() => setTab(id)}><span className="nav-icon">{icon}</span><span>{label}</span></button>)}
       </nav>
     </div>

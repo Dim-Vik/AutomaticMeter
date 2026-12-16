@@ -492,15 +492,16 @@ def summary(meter_id: int = 1):
             })
 
         populated = [item for item in tariff_summaries if item["current"] is not None]
-        all_tariffs_have_current = len(populated) == len(tariff_summaries)
-        all_tariffs_have_period = all(item["status"] == "ok" for item in tariff_summaries)
+        # Показуємо підсумок за зонами, для яких уже є два зчитування.
+        # Нова/неактивна зона не повинна блокувати розрахунок інших тарифів.
+        has_calculable_period = any(item["status"] == "ok" for item in tariff_summaries)
         return {
             "meter": {key: meter[key] for key in ("id", "name", "service_type", "unit", "tariff_mode")},
             "tariffs": tariff_summaries,
-            "current_total": round(sum(latest_values), 3) if all_tariffs_have_current else None,
-            "consumption": round(total_consumption, 3) if all_tariffs_have_period else None,
-            "cost": round(total_cost, 2) if all_tariffs_have_period else None,
-            "message": None if all_tariffs_have_current else "Потрібні показники для всіх тарифних зон",
+            "current_total": round(sum(latest_values), 3) if populated else None,
+            "consumption": round(total_consumption, 3) if has_calculable_period else None,
+            "cost": round(total_cost, 2) if has_calculable_period else None,
+            "message": None if populated else "Очікуємо перші показники",
         }
 
 
