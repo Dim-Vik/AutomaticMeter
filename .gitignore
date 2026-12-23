@@ -26,3 +26,9 @@ Thumbs.db
 
 # TypeScript
 *.tsbuildinfo
+
+*.db-wal
+*.db-shm
+.venv/
+.env.*
+!.env.example
