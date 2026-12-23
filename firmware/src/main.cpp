@@ -16,6 +16,8 @@ static DeviceState currentState = DeviceState::INIT;
 static camera_fb_t* lastFrame = nullptr;
 static uint8_t retryCount = 0;
 
+static ApiClient apiClient(API_BASE_URL, DEVICE_TOKEN);
+
 void setup() {
     Serial.begin(115200);
     delay(500);
@@ -52,18 +54,18 @@ void loop() {
             break;
 
         case DeviceState::UPLOAD_IMAGE: {
-            AppError err = ApiClient::uploadJpeg(
-                API_ENDPOINT,
-                DEVICE_TOKEN,
+            bool ok = apiClient.sendImage(
                 lastFrame->buf,
-                lastFrame->len
+                lastFrame->len,
+                DEFAULT_METER_ID,
+                DEFAULT_TARIFF_CODE
             );
 
             // Обов'язково звільняємо буфер камери після відправки
             CameraManager::releaseFrame(lastFrame);
             lastFrame = nullptr;
 
-            if (err == AppError::OK) {
+            if (ok) {
                 retryCount = 0;
                 currentState = DeviceState::SLEEP_WAIT;
             } else {
